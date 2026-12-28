@@ -74,6 +74,7 @@ CANONICAL_CLIENTS = frozenset(
         "qoder",
         "qwen_code",
         "qwen_work",
+        "qwenpaw",
         "workbuddy",
     }
 )

@@ -203,8 +203,7 @@ def _state_messages(agent):
 
 def _parse_legacy(path, audit, session_id=None):
     try:
-        with source_io.open_file(path, "rb") as stream:
-            raw = stream.read(source_io.DOCUMENT_LIMIT)
+        raw = source_io.read_bytes(path)
     except (OSError, ValueError):
         return None
     try:
@@ -422,8 +421,7 @@ def _chat_list(workspace):
     if not source_io.is_file(path):
         return []
     try:
-        with source_io.open_file(path, "rb") as stream:
-            data = json.loads(stream.read(source_io.DOCUMENT_LIMIT).decode("utf-8", "replace"))
+        data = json.loads(source_io.read_bytes(path).decode("utf-8", "replace"))
     except (OSError, ValueError):
         return []
     chats = data.get("chats") if isinstance(data, dict) else None
