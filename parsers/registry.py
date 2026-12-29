@@ -18,7 +18,7 @@ CORE = {"codex":".codex","claude_code":".claude","kimi_code":".kimi-code"}
 
 def native_roots(home):
     return {home / name for name in (*CORE.values(), ".qclaw", ".openclaw", ".deepseek", ".dsh", ".gemini",
-                                      ".copilot", ".qwen", ".qoder", ".workbuddy", ".workbuddy-ai", ".qwenworkcn", ".hermes", ".local/share/opencode",
+                                      ".copilot", ".qwen", ".qwenpaw", ".qoder", ".workbuddy", ".workbuddy-ai", ".qwenworkcn", ".hermes", ".local/share/opencode",
                                       "Library/Application Support/QwenWorkCN",
                                       "Library/Application Support/Claude", "Library/Application Support/Claude-3p")}
 

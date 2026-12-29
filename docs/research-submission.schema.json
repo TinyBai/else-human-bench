@@ -1101,12 +1101,13 @@
                 "qoder": {"$ref": "#/definitions/clientUsage"},
                 "qwen_code": {"$ref": "#/definitions/clientUsage"},
                 "qwen_work": {"$ref": "#/definitions/clientUsage"},
+                "qwenpaw": {"$ref": "#/definitions/clientUsage"},
                 "workbuddy": {"$ref": "#/definitions/clientUsage"}
               }
             },
             "clients_present": {
               "type": "array",
-              "maxItems": 25,
+              "maxItems": 26,
               "uniqueItems": true,
               "items": {
                 "enum": [
@@ -1134,6 +1135,7 @@
                   "qoder",
                   "qwen_code",
                   "qwen_work",
+                  "qwenpaw",
                   "workbuddy"
                 ]
               }
