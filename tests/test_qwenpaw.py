@@ -16,7 +16,7 @@ def _chat(session_id, storage_id, *, source="chat", user_id="default", channel="
         "user_id": user_id,
         "channel": channel,
         "source": source,
-        "created_at": "2026-11-16T06:15:54Z",
+        "created_at": "2026-09-12T00:00:00Z",
     }
 
 
@@ -38,82 +38,82 @@ class QwenPawAdapter(unittest.TestCase):
         _write(self.workspace / "chats.json", {"chats": chats})
 
     def test_state_snapshot_turns_steps_and_usage(self):
-        self._chats([_chat("202611160001", "storage-state")])
+        self._chats([_chat("s1", "st1")])
         context = [
             {"name": "user", "role": "user", "id": "u1",
-             "created_at": "2026-11-16T14:15:54.371636",
+             "created_at": "2026-09-12T08:00:00.000000",
              "metadata": {"qwenpaw_tag": "external_user_query"},
-             "content": [{"type": "text", "text": "请整理这份材料"}]},
+             "content": [{"type": "text", "text": "write the file"}]},
             {"name": "assistant", "role": "assistant", "id": "a1",
-             "created_at": "2026-11-16T14:16:05.000000",
+             "created_at": "2026-09-12T08:00:05.000000",
              "metadata": {"qwenpaw_turn_usage": {"usage": {
-                 "model_name": "deepseek-flash", "prompt_tokens": 1000,
+                 "model_name": "mock-model", "prompt_tokens": 1000,
                  "completion_tokens": 50, "cache_read_tokens": 600,
                  "cache_write_tokens": 0}}},
              "usage": {"input_tokens": 1000, "output_tokens": 50,
                        "cache_input_tokens": 600, "cache_creation_input_tokens": 0},
              "content": [
-                 {"type": "thinking", "thinking": "内部推理"},
-                 {"type": "text", "text": "好的。"},
+                 {"type": "thinking", "thinking": "internal reasoning"},
+                 {"type": "text", "text": "done"},
                  {"type": "tool_call", "id": "call_1", "name": "write_file",
-                  "input": json.dumps({"file_path": "/tmp/note.md", "content": "hi"})},
+                  "input": json.dumps({"file_path": "/project/note.md", "content": "hi"})},
              ]},
             {"name": "assistant", "role": "assistant", "id": "s1",
-             "created_at": "2026-11-16T14:16:06.000000",
+             "created_at": "2026-09-12T08:00:06.000000",
              "content": [{"type": "tool_result", "id": "call_1", "name": "write_file",
-                          "output": [{"type": "text", "text": "done"}]}]},
+                          "output": [{"type": "text", "text": "ok"}]}]},
         ]
-        _write(self.workspace / "sessions" / "console" / "default_202611160001.json",
+        _write(self.workspace / "sessions" / "console" / "default_s1.json",
                {"agent": {"state": {"context": context}}})
         audit = {}
         sessions = list(qwenpaw.parse(self.home, audit))
         self.assertEqual(len(sessions), 1)
         session = sessions[0]
-        self.assertEqual((session["client"], session["session_id"]), ("qwenpaw", "202611160001"))
+        self.assertEqual((session["client"], session["session_id"]), ("qwenpaw", "s1"))
         self.assertEqual(session["workspace_path"], str(self.workspace))
         turn, = session["turns"]
-        self.assertEqual(turn["user_text"], "请整理这份材料")
-        self.assertEqual(turn["timestamp"], "2026-11-16T06:15:54.371636+00:00")
-        self.assertIn("好的。", turn["assistant_text"])
-        self.assertNotIn("内部推理", turn["assistant_text"])
+        self.assertEqual(turn["user_text"], "write the file")
+        self.assertEqual(turn["timestamp"], "2026-09-12T00:00:00.000000+00:00")
+        self.assertIn("done", turn["assistant_text"])
+        self.assertNotIn("internal reasoning", turn["assistant_text"])
         self.assertEqual(len(turn["steps"]), 1)
         step = turn["steps"][0]
         self.assertEqual(step["tool_name"], "write_file")
         self.assertTrue(step["is_write"])
-        self.assertEqual(step["write_paths"], ["/tmp/note.md"])
+        self.assertEqual(step["write_paths"], ["/project/note.md"])
         self.assertEqual(step["outcome"], "success")
         self.assertEqual(turn["usage"]["input_tokens"], 400)
         self.assertEqual(turn["usage"]["cache_read_tokens"], 600)
         self.assertEqual(turn["usage"]["output_tokens"], 50)
-        self.assertEqual(turn["model_name"], "deepseek-flash")
+        self.assertEqual(turn["model_name"], "mock-model")
         self.assertEqual(turn["native_turn_id"], "u1")
         self.assertEqual(turn["tool_history_status"], "partial")
 
     def test_memory_snapshot_legacy_format(self):
-        self._chats([_chat("202604090001", "storage-memory")])
+        self._chats([_chat("s2", "st2")])
         content = [
             [{"id": "u1", "name": "user", "role": "user",
-              "content": [{"type": "text", "text": "你好"}],
-              "metadata": {}, "timestamp": "2026-04-09 11:00:00.014"}, []],
+              "content": [{"type": "text", "text": "hello"}],
+              "metadata": {}, "timestamp": "2026-09-12 08:00:00.000"}, []],
             [{"id": "a1", "name": "assistant", "role": "assistant",
-              "content": [{"type": "text", "text": "在的。"},
+              "content": [{"type": "text", "text": "hi"},
                           {"type": "tool_use", "id": "call_1", "name": "execute_shell_command",
-                           "input": {"command": "ls /tmp"}}],
-              "metadata": {}, "timestamp": "2026-04-09 11:00:05.000"}, []],
+                           "input": {"command": "ls /project"}}],
+              "metadata": {}, "timestamp": "2026-09-12 08:00:05.000"}, []],
             [{"id": "s1", "name": "system", "role": "system",
               "content": [{"type": "tool_result", "id": "call_1",
                            "name": "execute_shell_command",
-                           "output": [{"type": "text", "text": "ls ok"}]}],
-              "metadata": {}, "timestamp": "2026-04-09 11:00:06.000"}, []],
+                           "output": [{"type": "text", "text": "ok"}]}],
+              "metadata": {}, "timestamp": "2026-09-12 08:00:06.000"}, []],
         ]
-        _write(self.workspace / "sessions" / "console" / "default_202604090001.json",
+        _write(self.workspace / "sessions" / "console" / "default_s2.json",
                {"agent": {"memory": {"content": content}}})
         sessions = list(qwenpaw.parse(self.home, {}))
         self.assertEqual(len(sessions), 1)
         turn, = sessions[0]["turns"]
-        self.assertEqual(turn["user_text"], "你好")
-        self.assertEqual(turn["timestamp"], "2026-04-09T03:00:00.014000+00:00")
-        self.assertEqual(turn["assistant_text"], "在的。")
+        self.assertEqual(turn["user_text"], "hello")
+        self.assertEqual(turn["timestamp"], "2026-09-12T00:00:00.000000+00:00")
+        self.assertEqual(turn["assistant_text"], "hi")
         self.assertEqual(len(turn["steps"]), 1)
         self.assertEqual(turn["steps"][0]["tool_name"], "execute_shell_command")
         self.assertEqual(turn["steps"][0]["outcome"], "success")
@@ -147,7 +147,7 @@ class QwenPawAdapter(unittest.TestCase):
         db.execute("INSERT INTO transcript_messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (session_id, turn_id, message_id, ordinal, role,
                     json.dumps(envelope, ensure_ascii=False), None, None,
-                    "2026-12-15T10:22:32+08:00", None))
+                    "2026-09-12T10:00:00+08:00", None))
 
     @staticmethod
     def _block(db, session_id, message_id, block_id, ordinal, kind, payload):
@@ -155,45 +155,45 @@ class QwenPawAdapter(unittest.TestCase):
                    (session_id, message_id, block_id, ordinal, kind, "hash", payload, 1, 1))
 
     def test_transcript_database_blocks_usage_and_steering(self):
-        session_id = "202612150001-s2fezgz"
-        db, path = self._transcript_db("storage-tr", session_id)
+        session_id = "s3"
+        db, path = self._transcript_db("st3", session_id)
         db.execute("INSERT INTO transcript_turns VALUES (?, ?, ?, ?, ?, ?)",
                    (session_id, 1, "legacy:1", "completed",
-                    "2026-12-15T10:22:32.362648+08:00", "2026-12-15T10:22:45.716455+08:00"))
+                    "2026-09-12T10:00:00.000000+08:00", "2026-09-12T10:00:09.000000+08:00"))
         self._message(db, session_id, "legacy:1", "u1", 0, "user",
                       {"type": "message", "role": "user", "id": "u1",
                        "metadata": {"qwenpaw_tag": "external_user_query"}})
         self._block(db, session_id, "u1", "b1", 0, "text",
-                    json.dumps({"text": "开始干活"}, ensure_ascii=False))
+                    json.dumps({"text": "edit"}, ensure_ascii=False))
         self._block(db, session_id, "u1", "b2", 1, "text",
                     json.dumps({"text": "<system-reminder>hidden</system-reminder>"}, ensure_ascii=False))
         self._message(db, session_id, "legacy:1", "r1", 1, "assistant",
                       {"type": "reasoning", "role": "assistant", "id": "r1"})
-        self._block(db, session_id, "r1", "b3", 0, "text", json.dumps({"text": "内部推理"}))
+        self._block(db, session_id, "r1", "b3", 0, "text", json.dumps({"text": "thinking"}))
         self._message(db, session_id, "legacy:1", "c1", 2, "assistant",
                       {"type": "plugin_call", "role": "assistant", "id": "c1"})
         self._block(db, session_id, "c1", "b4", 0, "data", json.dumps({"data": {
             "call_id": "call_1", "name": "read_file",
-            "arguments": json.dumps({"file_path": "/tmp/a.md"})}}))
+            "arguments": json.dumps({"file_path": "/project/note.md"})}}))
         self._message(db, session_id, "legacy:1", "o1", 3, "assistant",
                       {"type": "plugin_call_output", "role": "assistant", "id": "o1"})
         self._block(db, session_id, "o1", "b5", 0, "data", json.dumps({"data": {
             "call_id": "call_1", "name": "read_file", "output": "ok"}}))
         self._message(db, session_id, "legacy:1", "a1", 4, "assistant",
                       {"type": "message", "role": "assistant", "id": "a1"})
-        self._block(db, session_id, "a1", "b6", 0, "text", json.dumps({"text": "这是回复"}))
+        self._block(db, session_id, "a1", "b6", 0, "text", json.dumps({"text": "done"}))
         db.execute("INSERT INTO projection_turn_usage VALUES (?, ?, ?, ?)",
                    (session_id, "legacy:1", json.dumps({"usage": {
                        "prompt_tokens": 1000, "completion_tokens": 50,
-                       "cache_read_tokens": 600, "model_name": "deepseek-flash"}}), 1))
+                       "cache_read_tokens": 600, "model_name": "mock-model"}}), 1))
         # A second user message inside the same native turn is a steering input.
         self._message(db, session_id, "legacy:1", "u2", 5, "user",
                       {"type": "message", "role": "user", "id": "u2",
                        "metadata": {"qwenpaw_tag": "external_user_query"}})
-        self._block(db, session_id, "u2", "b7", 0, "text", json.dumps({"text": "再补一句"}))
+        self._block(db, session_id, "u2", "b7", 0, "text", json.dumps({"text": "next"}))
         db.commit()
         db.close()
-        self._chats([_chat(session_id, "storage-tr")])
+        self._chats([_chat(session_id, "st3")])
 
         sessions = list(qwenpaw.parse(self.home, {}))
         self.assertEqual(len(sessions), 1)
@@ -201,48 +201,48 @@ class QwenPawAdapter(unittest.TestCase):
         self.assertEqual(session["client"], "qwenpaw")
         self.assertEqual(len(session["turns"]), 2)
         turn = session["turns"][0]
-        self.assertEqual(turn["user_text"], "开始干活")
-        self.assertEqual(turn["assistant_text"], "这是回复")
+        self.assertEqual(turn["user_text"], "edit")
+        self.assertEqual(turn["assistant_text"], "done")
         self.assertEqual(len(turn["steps"]), 1)
         step = turn["steps"][0]
         self.assertEqual(step["tool_name"], "read_file")
         self.assertEqual(step["outcome"], "success")
         self.assertEqual(turn["usage"]["input_tokens"], 400)
         self.assertEqual(turn["usage"]["cache_read_tokens"], 600)
-        self.assertEqual(turn["model_name"], "deepseek-flash")
+        self.assertEqual(turn["model_name"], "mock-model")
         self.assertEqual(turn["native_turn_id"], "legacy:1")
         self.assertEqual(turn["tool_history_status"], "complete")
-        self.assertEqual(session["turns"][1]["user_text"], "再补一句")
+        self.assertEqual(session["turns"][1]["user_text"], "next")
         self.assertTrue(path.exists())
 
     def test_non_human_chats_and_synthetic_users_are_skipped(self):
         self._chats([
-            _chat("sub-abc123", "s1", source="subagent"),
-            _chat("sub-def456", "s2"),
-            _chat("a2:to:default:1:2", "s3"),
-            _chat("main", "s4"),
-            _chat("cron_job", "s5"),
+            _chat("sub-1", "st4", source="subagent"),
+            _chat("sub-2", "st5"),
+            _chat("a2:to:default:1:2", "st6"),
+            _chat("main", "st7"),
+            _chat("cron_job", "st8"),
         ])
         audit = {}
         self.assertEqual(list(qwenpaw.parse(self.home, audit)), [])
         self.assertEqual(audit.get("non_human_chats"), 5)
 
-        self._chats([_chat("202611160002", "storage-synth")])
+        self._chats([_chat("s4", "st9")])
         context = [
             {"name": "user", "role": "user", "id": "u1",
-             "created_at": "2026-11-16T14:15:54.371636",
+             "created_at": "2026-09-12T08:00:00.000000",
              "metadata": {"qwenpaw_tag": "scroll_memory"},
-             "content": [{"type": "text", "text": "注入的滚动记忆"}]},
+             "content": [{"type": "text", "text": "injected scroll memory"}]},
             {"name": "user", "role": "user", "id": "u2",
-             "created_at": "2026-11-16T14:16:54.371636",
+             "created_at": "2026-09-12T08:00:05.000000",
              "metadata": {"qwenpaw_tag": "external_user_query"},
-             "content": [{"type": "text", "text": "真正的问题"}]},
+             "content": [{"type": "text", "text": "question"}]},
         ]
-        _write(self.workspace / "sessions" / "console" / "default_202611160002.json",
+        _write(self.workspace / "sessions" / "console" / "default_s4.json",
                {"agent": {"state": {"context": context}}})
         sessions = list(qwenpaw.parse(self.home, {}))
         self.assertEqual(len(sessions), 1)
-        self.assertEqual([t["user_text"] for t in sessions[0]["turns"]], ["真正的问题"])
+        self.assertEqual([t["user_text"] for t in sessions[0]["turns"]], ["question"])
 
     def test_other_people_channels_are_unverified_in_both_storage_formats(self):
         """A feishu chat in the same workspace must not count as local input.
@@ -252,19 +252,19 @@ class QwenPawAdapter(unittest.TestCase):
         unverified records and their content is not admitted.
         """
         self._chats([
-            _chat("202611160010", "storage-local-db"),
-            _chat("202611160011", "storage-local-snapshot"),
-            _chat("202611160012", "storage-remote-db", channel="feishu", user_id="other_user"),
-            _chat("202611160013", "storage-remote-snapshot", channel="feishu", user_id="other_user"),
+            _chat("s11", "st11"),
+            _chat("s12", "st12"),
+            _chat("s13", "st13", channel="feishu", user_id="other_user"),
+            _chat("s14", "st14", channel="feishu", user_id="other_user"),
         ])
         for storage_id, session_id, channel, user_id, text in (
-            ("storage-local-db", "202611160010", "console", "default", "本机对话正文"),
-            ("storage-remote-db", "202611160012", "feishu", "other_user", "他人对话正文"),
+            ("st11", "s11", "console", "default", "console text"),
+            ("st13", "s13", "feishu", "other_user", "feishu text"),
         ):
             db, _ = self._transcript_db(storage_id, session_id, user_id=user_id, channel=channel)
             db.execute("INSERT INTO transcript_turns VALUES (?, ?, ?, ?, ?, ?)",
                        (session_id, 1, "legacy:1", "completed",
-                        "2026-12-15T10:22:32+08:00", "2026-12-15T10:22:45+08:00"))
+                        "2026-09-13T10:00:00+08:00", "2026-09-13T10:00:09+08:00"))
             self._message(db, session_id, "legacy:1", "u1", 0, "user",
                           {"type": "message", "role": "user", "id": "u1",
                            "metadata": {"qwenpaw_tag": "external_user_query"}})
@@ -273,11 +273,11 @@ class QwenPawAdapter(unittest.TestCase):
             db.commit()
             db.close()
         for session_id, channel, user_id, text in (
-            ("202611160011", "console", "default", "本机快照正文"),
-            ("202611160013", "feishu", "other_user", "他人快照正文"),
+            ("s12", "console", "default", "console snapshot"),
+            ("s14", "feishu", "other_user", "feishu snapshot"),
         ):
             context = [{"name": "user", "role": "user", "id": "u1",
-                        "created_at": "2026-11-16T14:15:54.371636",
+                        "created_at": "2026-09-13T10:00:00.000000",
                         "metadata": {"qwenpaw_tag": "external_user_query"},
                         "content": [{"type": "text", "text": text}]}]
             _write(self.workspace / "sessions" / channel / (user_id + "_" + session_id + ".json"),
@@ -287,96 +287,91 @@ class QwenPawAdapter(unittest.TestCase):
         sessions = list(qwenpaw.parse(self.home, audit))
         self.assertEqual(len(sessions), 4)
         by_id = {s["session_id"]: s for s in sessions}
-        for session_id in ("202611160010", "202611160011"):
+        for session_id in ("s11", "s12"):
             self.assertNotIn("ownership_status", by_id[session_id])
-        for session_id in ("202611160012", "202611160013"):
+        for session_id in ("s13", "s14"):
             self.assertEqual(by_id[session_id]["ownership_status"], "unverified")
             self.assertEqual(by_id[session_id]["ownership_reason"],
                              qwenpaw._REMOTE_CHANNEL_REASON)
         self.assertEqual(audit.get("unverified_owner_chats"), 2)
 
         dated, undated, unattributed = prepare_sources(sessions, self.home)
-        self.assertEqual(sorted(s["session_id"] for s in dated),
-                         ["202611160010", "202611160011"])
-        self.assertEqual(sorted(s["session_id"] for s in unattributed),
-                         ["202611160012", "202611160013"])
+        self.assertEqual(sorted(s["session_id"] for s in dated), ["s11", "s12"])
+        self.assertEqual(sorted(s["session_id"] for s in unattributed), ["s13", "s14"])
         self.assertFalse(undated)
         self.assertEqual([t["user_text"] for s in dated for t in s["turns"]],
-                         ["本机对话正文", "本机快照正文"])
+                         ["console text", "console snapshot"])
         self.assertEqual(sum(len(s["turns"]) for s in unattributed), 2)
 
     def test_cron_chats_and_visual_history_are_not_human_input(self):
         """Scheduled runs and model-written history collapse are not requests."""
         self._chats([
-            _chat("cron:default:job:daily", "storage-cron-db", source="cron"),
-            _chat("cron:legacy-job", "storage-cron-snapshot"),
-            _chat("202611160020", "storage-visual-db"),
-            _chat("202611160021", "storage-visual-snapshot"),
+            _chat("cron:target:job:daily", "st21", source="cron"),
+            _chat("cron:old-job", "st22"),
+            _chat("s20", "st23"),
+            _chat("s21", "st24"),
         ])
-        db, _ = self._transcript_db("storage-cron-db", "cron:default:job:daily",
+        db, _ = self._transcript_db("st21", "cron:target:job:daily",
                                     user_id="cron", channel="console")
         db.execute("INSERT INTO transcript_turns VALUES (?, ?, ?, ?, ?, ?)",
-                   ("cron:default:job:daily", 1, "legacy:1", "completed",
-                    "2026-12-15T10:22:32+08:00", "2026-12-15T10:22:45+08:00"))
-        self._message(db, "cron:default:job:daily", "legacy:1", "u1", 0, "user",
+                   ("cron:target:job:daily", 1, "legacy:1", "completed",
+                    "2026-09-14T10:00:00+08:00", "2026-09-14T10:00:09+08:00"))
+        self._message(db, "cron:target:job:daily", "legacy:1", "u1", 0, "user",
                       {"type": "message", "role": "user", "id": "u1", "metadata": {}})
-        self._block(db, "cron:default:job:daily", "u1", "b1", 0, "text",
-                    json.dumps({"text": "定时任务的提示"}, ensure_ascii=False))
+        self._block(db, "cron:target:job:daily", "u1", "b1", 0, "text",
+                    json.dumps({"text": "cron prompt"}, ensure_ascii=False))
         db.commit()
         db.close()
-        _write(self.workspace / "sessions" / "console" / "default_cron--legacy-job.json",
+        _write(self.workspace / "sessions" / "console" / "default_cron--old-job.json",
                {"agent": {"state": {"context": [
                    {"name": "user", "role": "user", "id": "u1",
-                    "created_at": "2026-11-16T14:15:54.371636",
+                    "created_at": "2026-09-14T10:00:00.000000",
                     "metadata": {},
-                    "content": [{"type": "text", "text": "另一个定时任务的提示"}]}]}}})
+                    "content": [{"type": "text", "text": "cron snapshot prompt"}]}]}}})
 
-        db, _ = self._transcript_db("storage-visual-db", "202611160020")
+        db, _ = self._transcript_db("st23", "s20")
         db.execute("INSERT INTO transcript_turns VALUES (?, ?, ?, ?, ?, ?)",
-                   ("202611160020", 1, "legacy:1", "completed",
-                    "2026-12-15T10:22:32+08:00", "2026-12-15T10:22:45+08:00"))
-        self._message(db, "202611160020", "legacy:1", "u1", 0, "user",
+                   ("s20", 1, "legacy:1", "completed",
+                    "2026-09-14T10:00:00+08:00", "2026-09-14T10:00:09+08:00"))
+        self._message(db, "s20", "legacy:1", "u1", 0, "user",
                       {"type": "message", "role": "user", "id": "u1",
                        "metadata": {"qwenpaw_tag": "external_user_query"}})
-        self._block(db, "202611160020", "u1", "b1", 0, "text",
-                    json.dumps({"text": "真正的提问"}, ensure_ascii=False))
-        self._message(db, "202611160020", "legacy:1", "u2", 1, "user",
+        self._block(db, "s20", "u1", "b1", 0, "text",
+                    json.dumps({"text": "question"}, ensure_ascii=False))
+        self._message(db, "s20", "legacy:1", "u2", 1, "user",
                       {"type": "message", "role": "user", "id": "u2",
                        "name": "visual_history", "metadata": {}})
-        self._block(db, "202611160020", "u2", "b2", 0, "text",
+        self._block(db, "s20", "u2", "b2", 0, "text",
                     json.dumps({"text": "[pages 1-3 of prior history]"}, ensure_ascii=False))
-        self._message(db, "202611160020", "legacy:1", "a1", 2, "assistant",
+        self._message(db, "s20", "legacy:1", "a1", 2, "assistant",
                       {"type": "message", "role": "assistant", "id": "a1", "metadata": {}})
-        self._block(db, "202611160020", "a1", "b3", 0, "text",
-                    json.dumps({"text": "回答"}, ensure_ascii=False))
+        self._block(db, "s20", "a1", "b3", 0, "text",
+                    json.dumps({"text": "answer"}, ensure_ascii=False))
         db.commit()
         db.close()
-        _write(self.workspace / "sessions" / "console" / "default_202611160021.json",
+        _write(self.workspace / "sessions" / "console" / "default_s21.json",
                {"agent": {"state": {"context": [
                    {"name": "visual_history", "role": "user", "id": "v1",
-                    "created_at": "2026-11-16T14:15:50.000000",
+                    "created_at": "2026-09-14T09:59:55.000000",
                     "metadata": {},
                     "content": [{"type": "text", "text": "[pages 1-3 of prior history]"}]},
                    {"name": "user", "role": "user", "id": "u1",
-                    "created_at": "2026-11-16T14:15:54.371636",
+                    "created_at": "2026-09-14T10:00:00.000000",
                     "metadata": {"qwenpaw_tag": "external_user_query"},
-                    "content": [{"type": "text", "text": "快照里的真实提问"}]}]}}})
+                    "content": [{"type": "text", "text": "snapshot question"}]}]}}})
 
         audit = {}
         sessions = list(qwenpaw.parse(self.home, audit))
-        self.assertEqual(sorted(s["session_id"] for s in sessions),
-                         ["202611160020", "202611160021"])
+        self.assertEqual(sorted(s["session_id"] for s in sessions), ["s20", "s21"])
         self.assertEqual(audit.get("non_human_chats"), 2)
         self.assertEqual(audit.get("skipped_synthetic_user_messages"), 2)
         by_id = {s["session_id"]: s for s in sessions}
-        self.assertEqual([t["user_text"] for t in by_id["202611160020"]["turns"]],
-                         ["真正的提问"])
-        self.assertEqual([t["user_text"] for t in by_id["202611160021"]["turns"]],
-                         ["快照里的真实提问"])
+        self.assertEqual([t["user_text"] for t in by_id["s20"]["turns"]], ["question"])
+        self.assertEqual([t["user_text"] for t in by_id["s21"]["turns"]], ["snapshot question"])
 
     def test_unrecognized_json_is_not_treated_as_a_conversation(self):
-        self._chats([_chat("202611160003", "storage-empty")])
-        _write(self.workspace / "sessions" / "console" / "default_202611160003.json",
+        self._chats([_chat("s6", "st6")])
+        _write(self.workspace / "sessions" / "console" / "default_s6.json",
                {"agent": {"state": {"context": []}}})
         self.assertEqual(list(qwenpaw.parse(self.home, {})), [])
 
