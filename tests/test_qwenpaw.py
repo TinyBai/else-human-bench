@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from parsers import qwenpaw
+from pipeline.inputs import prepare_sources
 
 
 def _chat(session_id, storage_id, *, source="chat", user_id="default", channel="console"):
@@ -43,7 +44,7 @@ class QwenPawAdapter(unittest.TestCase):
              "created_at": "2026-11-16T14:15:54.371636",
              "metadata": {"qwenpaw_tag": "external_user_query"},
              "content": [{"type": "text", "text": "请整理这份材料"}]},
-            {"name": "2B", "role": "assistant", "id": "a1",
+            {"name": "assistant", "role": "assistant", "id": "a1",
              "created_at": "2026-11-16T14:16:05.000000",
              "metadata": {"qwenpaw_turn_usage": {"usage": {
                  "model_name": "deepseek-flash", "prompt_tokens": 1000,
@@ -57,7 +58,7 @@ class QwenPawAdapter(unittest.TestCase):
                  {"type": "tool_call", "id": "call_1", "name": "write_file",
                   "input": json.dumps({"file_path": "/tmp/note.md", "content": "hi"})},
              ]},
-            {"name": "2B", "role": "assistant", "id": "s1",
+            {"name": "assistant", "role": "assistant", "id": "s1",
              "created_at": "2026-11-16T14:16:06.000000",
              "content": [{"type": "tool_result", "id": "call_1", "name": "write_file",
                           "output": [{"type": "text", "text": "done"}]}]},
@@ -94,7 +95,7 @@ class QwenPawAdapter(unittest.TestCase):
             [{"id": "u1", "name": "user", "role": "user",
               "content": [{"type": "text", "text": "你好"}],
               "metadata": {}, "timestamp": "2026-04-09 11:00:00.014"}, []],
-            [{"id": "a1", "name": "2B", "role": "assistant",
+            [{"id": "a1", "name": "assistant", "role": "assistant",
               "content": [{"type": "text", "text": "在的。"},
                           {"type": "tool_use", "id": "call_1", "name": "execute_shell_command",
                            "input": {"command": "ls /tmp"}}],
@@ -117,7 +118,7 @@ class QwenPawAdapter(unittest.TestCase):
         self.assertEqual(turn["steps"][0]["tool_name"], "execute_shell_command")
         self.assertEqual(turn["steps"][0]["outcome"], "success")
 
-    def _transcript_db(self, storage_id, session_id):
+    def _transcript_db(self, storage_id, session_id, *, user_id="default", channel="console"):
         path = self.workspace / "transcripts" / (storage_id + ".db")
         path.parent.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(path)
@@ -138,7 +139,7 @@ class QwenPawAdapter(unittest.TestCase):
                                                 usage_json TEXT, event_seq INTEGER);
         """)
         db.execute("INSERT INTO transcript_sessions VALUES (?, ?, ?, ?)",
-                   (session_id, storage_id, "default", "console"))
+                   (session_id, storage_id, user_id, channel))
         return db, path
 
     @staticmethod
@@ -242,6 +243,136 @@ class QwenPawAdapter(unittest.TestCase):
         sessions = list(qwenpaw.parse(self.home, {}))
         self.assertEqual(len(sessions), 1)
         self.assertEqual([t["user_text"] for t in sessions[0]["turns"]], ["真正的问题"])
+
+    def test_other_people_channels_are_unverified_in_both_storage_formats(self):
+        """A feishu chat in the same workspace must not count as local input.
+
+        Only the Console channel is confined to this machine's user; other
+        channels can carry other people's messages, so they are counted as
+        unverified records and their content is not admitted.
+        """
+        self._chats([
+            _chat("202611160010", "storage-local-db"),
+            _chat("202611160011", "storage-local-snapshot"),
+            _chat("202611160012", "storage-remote-db", channel="feishu", user_id="other_user"),
+            _chat("202611160013", "storage-remote-snapshot", channel="feishu", user_id="other_user"),
+        ])
+        for storage_id, session_id, channel, user_id, text in (
+            ("storage-local-db", "202611160010", "console", "default", "本机对话正文"),
+            ("storage-remote-db", "202611160012", "feishu", "other_user", "他人对话正文"),
+        ):
+            db, _ = self._transcript_db(storage_id, session_id, user_id=user_id, channel=channel)
+            db.execute("INSERT INTO transcript_turns VALUES (?, ?, ?, ?, ?, ?)",
+                       (session_id, 1, "legacy:1", "completed",
+                        "2026-12-15T10:22:32+08:00", "2026-12-15T10:22:45+08:00"))
+            self._message(db, session_id, "legacy:1", "u1", 0, "user",
+                          {"type": "message", "role": "user", "id": "u1",
+                           "metadata": {"qwenpaw_tag": "external_user_query"}})
+            self._block(db, session_id, "u1", "b1", 0, "text",
+                        json.dumps({"text": text}, ensure_ascii=False))
+            db.commit()
+            db.close()
+        for session_id, channel, user_id, text in (
+            ("202611160011", "console", "default", "本机快照正文"),
+            ("202611160013", "feishu", "other_user", "他人快照正文"),
+        ):
+            context = [{"name": "user", "role": "user", "id": "u1",
+                        "created_at": "2026-11-16T14:15:54.371636",
+                        "metadata": {"qwenpaw_tag": "external_user_query"},
+                        "content": [{"type": "text", "text": text}]}]
+            _write(self.workspace / "sessions" / channel / (user_id + "_" + session_id + ".json"),
+                   {"agent": {"state": {"context": context}}})
+
+        audit = {}
+        sessions = list(qwenpaw.parse(self.home, audit))
+        self.assertEqual(len(sessions), 4)
+        by_id = {s["session_id"]: s for s in sessions}
+        for session_id in ("202611160010", "202611160011"):
+            self.assertNotIn("ownership_status", by_id[session_id])
+        for session_id in ("202611160012", "202611160013"):
+            self.assertEqual(by_id[session_id]["ownership_status"], "unverified")
+            self.assertEqual(by_id[session_id]["ownership_reason"],
+                             qwenpaw._REMOTE_CHANNEL_REASON)
+        self.assertEqual(audit.get("unverified_owner_chats"), 2)
+
+        dated, undated, unattributed = prepare_sources(sessions, self.home)
+        self.assertEqual(sorted(s["session_id"] for s in dated),
+                         ["202611160010", "202611160011"])
+        self.assertEqual(sorted(s["session_id"] for s in unattributed),
+                         ["202611160012", "202611160013"])
+        self.assertFalse(undated)
+        self.assertEqual([t["user_text"] for s in dated for t in s["turns"]],
+                         ["本机对话正文", "本机快照正文"])
+        self.assertEqual(sum(len(s["turns"]) for s in unattributed), 2)
+
+    def test_cron_chats_and_visual_history_are_not_human_input(self):
+        """Scheduled runs and model-written history collapse are not requests."""
+        self._chats([
+            _chat("cron:default:job:daily", "storage-cron-db", source="cron"),
+            _chat("cron:legacy-job", "storage-cron-snapshot"),
+            _chat("202611160020", "storage-visual-db"),
+            _chat("202611160021", "storage-visual-snapshot"),
+        ])
+        db, _ = self._transcript_db("storage-cron-db", "cron:default:job:daily",
+                                    user_id="cron", channel="console")
+        db.execute("INSERT INTO transcript_turns VALUES (?, ?, ?, ?, ?, ?)",
+                   ("cron:default:job:daily", 1, "legacy:1", "completed",
+                    "2026-12-15T10:22:32+08:00", "2026-12-15T10:22:45+08:00"))
+        self._message(db, "cron:default:job:daily", "legacy:1", "u1", 0, "user",
+                      {"type": "message", "role": "user", "id": "u1", "metadata": {}})
+        self._block(db, "cron:default:job:daily", "u1", "b1", 0, "text",
+                    json.dumps({"text": "定时任务的提示"}, ensure_ascii=False))
+        db.commit()
+        db.close()
+        _write(self.workspace / "sessions" / "console" / "default_cron--legacy-job.json",
+               {"agent": {"state": {"context": [
+                   {"name": "user", "role": "user", "id": "u1",
+                    "created_at": "2026-11-16T14:15:54.371636",
+                    "metadata": {},
+                    "content": [{"type": "text", "text": "另一个定时任务的提示"}]}]}}})
+
+        db, _ = self._transcript_db("storage-visual-db", "202611160020")
+        db.execute("INSERT INTO transcript_turns VALUES (?, ?, ?, ?, ?, ?)",
+                   ("202611160020", 1, "legacy:1", "completed",
+                    "2026-12-15T10:22:32+08:00", "2026-12-15T10:22:45+08:00"))
+        self._message(db, "202611160020", "legacy:1", "u1", 0, "user",
+                      {"type": "message", "role": "user", "id": "u1",
+                       "metadata": {"qwenpaw_tag": "external_user_query"}})
+        self._block(db, "202611160020", "u1", "b1", 0, "text",
+                    json.dumps({"text": "真正的提问"}, ensure_ascii=False))
+        self._message(db, "202611160020", "legacy:1", "u2", 1, "user",
+                      {"type": "message", "role": "user", "id": "u2",
+                       "name": "visual_history", "metadata": {}})
+        self._block(db, "202611160020", "u2", "b2", 0, "text",
+                    json.dumps({"text": "[pages 1-3 of prior history]"}, ensure_ascii=False))
+        self._message(db, "202611160020", "legacy:1", "a1", 2, "assistant",
+                      {"type": "message", "role": "assistant", "id": "a1", "metadata": {}})
+        self._block(db, "202611160020", "a1", "b3", 0, "text",
+                    json.dumps({"text": "回答"}, ensure_ascii=False))
+        db.commit()
+        db.close()
+        _write(self.workspace / "sessions" / "console" / "default_202611160021.json",
+               {"agent": {"state": {"context": [
+                   {"name": "visual_history", "role": "user", "id": "v1",
+                    "created_at": "2026-11-16T14:15:50.000000",
+                    "metadata": {},
+                    "content": [{"type": "text", "text": "[pages 1-3 of prior history]"}]},
+                   {"name": "user", "role": "user", "id": "u1",
+                    "created_at": "2026-11-16T14:15:54.371636",
+                    "metadata": {"qwenpaw_tag": "external_user_query"},
+                    "content": [{"type": "text", "text": "快照里的真实提问"}]}]}}})
+
+        audit = {}
+        sessions = list(qwenpaw.parse(self.home, audit))
+        self.assertEqual(sorted(s["session_id"] for s in sessions),
+                         ["202611160020", "202611160021"])
+        self.assertEqual(audit.get("non_human_chats"), 2)
+        self.assertEqual(audit.get("skipped_synthetic_user_messages"), 2)
+        by_id = {s["session_id"]: s for s in sessions}
+        self.assertEqual([t["user_text"] for t in by_id["202611160020"]["turns"]],
+                         ["真正的提问"])
+        self.assertEqual([t["user_text"] for t in by_id["202611160021"]["turns"]],
+                         ["快照里的真实提问"])
 
     def test_unrecognized_json_is_not_treated_as_a_conversation(self):
         self._chats([_chat("202611160003", "storage-empty")])

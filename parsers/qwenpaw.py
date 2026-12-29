@@ -3,7 +3,7 @@
 Source layout (qwenpaw 2.3.x, ``src/qwenpaw/app/chats/``):
 
 - ``<workspace>/chats.json`` lists chats: ``session_id``, ``storage_id``, ``user_id``,
-  ``channel``, ``source`` (``chat`` / ``subagent``), ``created_at``.
+  ``channel``, ``source`` (``chat`` / ``cron`` / ``subagent``), ``created_at``.
 - ``<workspace>/transcripts/<storage_id>.db`` is the canonical conversation database
   (``transcript_sessions`` / ``transcript_turns`` / ``transcript_messages`` /
   ``transcript_blocks`` / ``projection_turn_usage``).
@@ -36,12 +36,36 @@ _SKIP_TAGS = {
     "scroll_memory", "auto_continue", "loop_continuation",
     "rubric_evaluation", "task_notification",
 }
+# Model-only user-role messages: visual compression collapses prior history
+# into a ``name="visual_history"`` message without any ``qwenpaw_tag``.
+_SKIP_NAMES = {"visual_history"}
 _SKIP_IDS = {"main", "cron_job"}
+# QwenPaw's built-in Console channel (web console and the local CLI, whose
+# requests default to channel="console") is bound to this machine's user.
+# Remote channels (feishu, dingtalk, telegram, …) also carry messages written
+# by other people, so a chat there does not establish that the local user is
+# the speaker.
+_LOCAL_CHANNELS = {"console"}
+_REMOTE_CHANNEL_REASON = "qwenpaw_remote_channel_actor_not_established"
+_CRON_STEM = re.compile(r"(?:^|_)cron--")
 _UNSAFE_FILENAME = re.compile(r'[\\/:*?"<>|]')
 
 
 def _sanitize(name: str) -> str:
     return _UNSAFE_FILENAME.sub("--", name)
+
+
+def _is_local_channel(channel):
+    """True only for channels that cannot carry another person's message."""
+    return isinstance(channel, str) and channel.strip().lower() in _LOCAL_CHANNELS
+
+
+def _legacy_channel(path):
+    """The channel directory QwenPaw stores a snapshot under, when present."""
+    parent = path.parent
+    if parent.parent.name == "sessions":
+        return parent.name
+    return None
 
 
 def _iso(value):
@@ -228,7 +252,7 @@ def _parse_legacy(path, audit, session_id=None):
         metadata = message.get("metadata") if isinstance(message.get("metadata"), dict) else {}
         tag = metadata.get("qwenpaw_tag")
         if role == "user":
-            if tag in _SKIP_TAGS:
+            if tag in _SKIP_TAGS or message.get("name") in _SKIP_NAMES:
                 count(audit, "skipped_synthetic_user_messages")
                 continue
             text, images, files = _user_text(blocks)
@@ -279,8 +303,9 @@ def _parse_legacy(path, audit, session_id=None):
 
 # --- transcript databases ---
 
-def _transcript_sessions(path, audit):
+def _transcript_sessions(path, audit, fallback_channel=None):
     """Read one transcript database into benchmark sessions."""
+    session_id, channel = "", fallback_channel
     try:
         with read_database(path, audit) as db:
             row = db.execute(
@@ -289,6 +314,7 @@ def _transcript_sessions(path, audit):
             if row is None:
                 return []
             session_id = row["session_id"]
+            channel = row["channel"] or fallback_channel
             turns_meta = db.execute(
                 "SELECT turn_seq, turn_id, status, created_at, finished_at FROM transcript_turns ORDER BY turn_seq"
             ).fetchall()
@@ -331,13 +357,15 @@ def _transcript_sessions(path, audit):
                 metadata = {}
             inner_meta = metadata.get("metadata") if isinstance(metadata.get("metadata"), dict) else {}
             tag = metadata.get("qwenpaw_tag") or inner_meta.get("qwenpaw_tag")
+            name = (envelope.get("name") if isinstance(envelope, dict) else None) \
+                or metadata.get("original_name") or inner_meta.get("original_name")
             created = metadata.get("timestamp") or message["created_at"]
             ts = _iso(created)
             role = message["role"]
             kind = envelope.get("type")
             message_blocks = blocks.get(message["message_id"], [])
             if role == "user":
-                if tag in _SKIP_TAGS:
+                if tag in _SKIP_TAGS or name in _SKIP_NAMES:
                     count(audit, "skipped_synthetic_user_messages")
                     continue
                 content = []
@@ -400,6 +428,9 @@ def _transcript_sessions(path, audit):
     if not turns.turns:
         return []
     meta = dict(client=CLIENT, session_id=session_id, source_path=str(path), workspace_path=None)
+    if not (_is_local_channel(channel) and (fallback_channel is None or _is_local_channel(fallback_channel))):
+        count(audit, "unverified_owner_chats")
+        meta.update(ownership_status="unverified", ownership_reason=_REMOTE_CHANNEL_REASON)
     return grouped_sessions(meta, turns.turns, audit)
 
 
@@ -432,7 +463,13 @@ def _is_human_chat(chat):
     session_id = chat.get("session_id")
     if not isinstance(session_id, str) or not session_id:
         return False
-    if chat.get("source") == "subagent":
+    # Scheduled runs get their own chat: ``source="cron"`` and a session id
+    # like ``cron:<target>:job:<job>`` (older files keep just the prefix).
+    if chat.get("source") in ("subagent", "cron"):
+        return False
+    if chat.get("user_id") == "cron":
+        return False
+    if session_id.startswith("cron:"):
         return False
     if session_id.startswith("sub-") or session_id in _SKIP_IDS:
         return False
@@ -473,12 +510,14 @@ def parse(home, audit):
                 count(audit, "non_human_chats")
                 continue
             session_id = chat.get("session_id")
+            # ChatSpec defaults an absent channel to QwenPaw's Console channel.
+            channel = chat.get("channel") or "console"
             storage_id = chat.get("storage_id")
             if isinstance(storage_id, str) and storage_id:
                 db_path = transcripts / (storage_id + ".db")
                 if source_io.is_file(db_path):
                     audit["claimed_paths"].append(str(db_path))
-                    for session in _transcript_sessions(db_path, audit):
+                    for session in _transcript_sessions(db_path, audit, channel):
                         session["workspace_path"] = str(workspace)
                         yield session
                     continue
@@ -491,6 +530,10 @@ def parse(home, audit):
             if parsed:
                 meta, turns = parsed
                 meta["workspace_path"] = str(workspace)
+                path_channel = _legacy_channel(legacy)
+                if not (_is_local_channel(channel) and (path_channel is None or _is_local_channel(path_channel))):
+                    count(audit, "unverified_owner_chats")
+                    meta.update(ownership_status="unverified", ownership_reason=_REMOTE_CHANNEL_REASON)
                 yield from grouped_sessions(meta, turns, audit)
             else:
                 count(audit, "chats_without_readable_turns")
@@ -510,8 +553,16 @@ def matches_discovered(path, head):
 
 
 def read_discovered(path, audit):
+    # ``sanitize_filename`` turns ``cron:<target>:job:<job>`` into a file name
+    # that still marks the snapshot as a scheduled run.
+    if _CRON_STEM.search(path.stem):
+        count(audit, "non_human_chats")
+        return
     parsed = _parse_legacy(path, audit)
     if not parsed:
         return
     meta, turns = parsed
+    if not _is_local_channel(_legacy_channel(path)):
+        count(audit, "unverified_owner_chats")
+        meta.update(ownership_status="unverified", ownership_reason=_REMOTE_CHANNEL_REASON)
     yield from grouped_sessions(meta, turns, audit)
