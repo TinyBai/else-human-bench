@@ -27,9 +27,15 @@ L1 解析修订 4 在内存中以原始记录完成身份归属与去重，再�
 | agent 事件树（`openclaw`、`qclaw`、`pi_transcript`） | 可沿 `parentId` 串起声明、配对的工具结果和终止回复；分叉、并发冲突、无终点单列。 |
 | agent 事件流（`deepseek_dsh`、`github_copilot_cli`、`qwen_code`） | 按各自原生事件解码。各 agent 的可见字段和核验范围独立报告。 |
 | 办公与编辑器 agent（`doubao_work`、`doubao_app_work`、`workbuddy`、`qoder_ide`、`qwen_work`） | 通过各自的数据目录、会话日志及桌面数据库取证。协作记录（`qwen_work`）须有个人归属依据。源端未提供的用量、结果、分支或终点保持未知。 |
-| QwenPaw 工作区会话（`qwenpaw`） | 由 `workspaces/*/chats.json` 发现真人会话（排除 `subagent`、`cron`、`*:to:*`、`main`、`cron_job`）。只有本机 Console 渠道（`channel="console"`，控制台与本地 CLI）的会话可确认由本人发出；飞书等外部渠道可能有其他人参与，按 `ownership_status="unverified"` 只统计数量，不保留正文。优先读 `transcripts/<storage_id>.db` 的 turn、message、block 与逐 turn 用量，否则读 `sessions/<channel>/<user>_<session>.json` 快照（`agent.state.context` 或旧 `agent.memory.content`）；两种存储都做渠道归属核对。带 `qwenpaw_tag` 的注入 user 消息（`scroll_memory`、`auto_continue` 等）与 `name="visual_history"` 的模型历史摘要不计。旧快照以用户消息 ID 作运行标识，工具历史记为 partial。时间戳为无时区的本地时间，按 Asia/Shanghai 换算。 |
+| QwenPaw 工作区会话（`qwenpaw`） | 通过 `workspaces/*/chats.json` 发现会话，优先读 `transcripts/<storage_id>.db`，没有数据库时读 `sessions/<channel>/` 下的 `agent.state.context` 或 `agent.memory.content` 快照。只纳入本机 Console（含本地 CLI）。飞书等外部渠道标为 `unverified`，只统计数量，不保留正文。 |
 | 桌面与网页 agent（`manus`、`cue`、`vscode_chat`、IndexedDB 等） | `manus` 和 `cue` 中已开启的任务时钟可以用 `taskId` 明确指向一条真人 chat 事件。实际动作还需要到同一运行的独立关联；计划节点或会话缓存键可能被多个任务共用。各入口分别处理正文、索引和元数据。 |
 | 其他原生或通用 JSON、JSONL、Markdown、SQLite、压缩包 | 采用可验证的消息结构或专用表结构。仅有发言角色和示例文件名不能建立个人归属；同一内容装在 ZIP 或普通文件中使用相同的来源规则。 |
+
+### QwenPaw 的输入归属
+
+- 排除子 agent、独立定时会话、带已知注入标记的消息和 `visual_history` 历史摘要。多人共用 Console 或自动化复用真人会话而未留下标记时，无法逐条区分发言人。此类工作区可用 `--exclude` 排除。
+- 转录数据库以 `superseded_at` 标识已替换的消息。成功重新生成时保留未替换的前文和原始提问时间，失败时保留旧回复。重新生成作为控制事件记录，用户手动重发相同内容仍单独计轮。旧快照用用户消息 ID 标记运行，工具历史记为 `partial`。
+- 时间戳有时区时沿用原偏移。缺少时区时按读取机器在消息当日的本地时区换算。跨时区搬迁记录或原服务运行在不同时区的容器中，可能造成日期偏差。
 
 ## 读取快照
 

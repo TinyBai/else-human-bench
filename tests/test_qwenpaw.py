@@ -1,9 +1,13 @@
 """QwenPaw workspace chats: fictional fixtures for the QwenPaw adapter."""
 import json
+import os
 import sqlite3
 import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from parsers import qwenpaw
 from pipeline.inputs import prepare_sources
@@ -28,11 +32,9 @@ def _write(path, payload):
 class QwenPawAdapter(unittest.TestCase):
     def setUp(self):
         self._temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)
         self.home = Path(self._temp.name)
         self.workspace = self.home / ".qwenpaw" / "workspaces" / "default"
-
-    def tearDown(self):
-        self._temp.cleanup()
 
     def _chats(self, chats):
         _write(self.workspace / "chats.json", {"chats": chats})
@@ -73,7 +75,8 @@ class QwenPawAdapter(unittest.TestCase):
         self.assertEqual(session["workspace_path"], str(self.workspace))
         turn, = session["turns"]
         self.assertEqual(turn["user_text"], "write the file")
-        self.assertEqual(turn["timestamp"], "2026-09-12T00:00:00.000000+00:00")
+        self.assertEqual(turn["timestamp"], datetime(2026, 9, 12, 8).astimezone(
+            timezone.utc).isoformat(timespec="microseconds"))
         self.assertIn("done", turn["assistant_text"])
         self.assertNotIn("internal reasoning", turn["assistant_text"])
         self.assertEqual(len(turn["steps"]), 1)
@@ -112,7 +115,8 @@ class QwenPawAdapter(unittest.TestCase):
         self.assertEqual(len(sessions), 1)
         turn, = sessions[0]["turns"]
         self.assertEqual(turn["user_text"], "hello")
-        self.assertEqual(turn["timestamp"], "2026-09-12T00:00:00.000000+00:00")
+        self.assertEqual(turn["timestamp"], datetime(2026, 9, 12, 8).astimezone(
+            timezone.utc).isoformat(timespec="microseconds"))
         self.assertEqual(turn["assistant_text"], "hi")
         self.assertEqual(len(turn["steps"]), 1)
         self.assertEqual(turn["steps"][0]["tool_name"], "execute_shell_command")
@@ -153,6 +157,93 @@ class QwenPawAdapter(unittest.TestCase):
     def _block(db, session_id, message_id, block_id, ordinal, kind, payload):
         db.execute("INSERT INTO transcript_blocks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (session_id, message_id, block_id, ordinal, kind, "hash", payload, 1, 1))
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "changing the process timezone requires tzset")
+    def test_naive_dates_follow_local_dst_and_explicit_offsets_are_preserved(self):
+        try:
+            with patch.dict(os.environ, TZ="America/New_York"):
+                time.tzset()
+                self.assertEqual(qwenpaw._iso("2026-01-12T08:00:00"), "2026-01-12T13:00:00.000000+00:00")
+                self.assertEqual(qwenpaw._iso("2026-07-12T08:00:00"), "2026-07-12T12:00:00.000000+00:00")
+                self.assertEqual(qwenpaw._iso("2026-07-12T08:00:00+08:00"), "2026-07-12T00:00:00.000000+00:00")
+                self.assertEqual(qwenpaw._iso("2026-07-12T08:00:00Z"), "2026-07-12T08:00:00.000000+00:00")
+        finally:
+            time.tzset()
+
+    def _retry_db(self):
+        self._chats([_chat("s", "retry")])
+        db, _ = self._transcript_db("retry", "s")
+        self.addCleanup(db.close)
+        db.execute("ALTER TABLE transcript_turns ADD COLUMN replaces_turn_id TEXT")
+        return db
+
+    def _run(self, db, seq, turn, lines, *, replaces=None, status="completed", retire_from=0):
+        stamp = f"2026-09-12T10:{seq:02}:00+00:00"
+        db.execute("INSERT INTO transcript_turns VALUES ('s', ?, ?, ?, ?, ?, ?)",
+                   (seq, turn, status, stamp, stamp, replaces))
+        if replaces and status == "completed":
+            db.execute("UPDATE transcript_messages SET superseded_at=? "
+                       "WHERE turn_id=? AND ordinal>=? AND superseded_at IS NULL", (stamp, replaces, retire_from))
+        for i, (role, text) in enumerate(lines):
+            mid = f"m{seq}-{i}"
+            self._message(db, "s", turn, mid, i, role, {"type": "message", "metadata": {"timestamp": stamp}})
+            self._block(db, "s", mid, "b" + mid, 0, "text", json.dumps({"text": text}))
+        db.execute("INSERT INTO projection_turn_usage VALUES ('s', ?, ?, ?)",
+                   (turn, json.dumps({"prompt_tokens": 9, "completion_tokens": 1}), seq))
+        db.commit()
+
+    def test_regeneration_replaces_only_the_suffix_and_keeps_manual_resends(self):
+        db = self._retry_db()
+        self._run(db, 1, "original", [("user", "first"), ("assistant", "prefix"),
+                                      ("user", "again"), ("assistant", "retired")])
+        self._run(db, 2, "regenerate:two", [("user", "again"), ("assistant", "second")],
+                  replaces="original", retire_from=2)
+        self._run(db, 3, "regenerate:three", [("user", "again"), ("assistant", "third")],
+                  replaces="regenerate:two")
+        self._run(db, 4, "manual", [("user", "again"), ("assistant", "fourth")])
+        session, = qwenpaw.parse(self.home, {})
+        turns = session["turns"]
+        self.assertEqual([(t["user_text"], t["assistant_text"]) for t in turns],
+                         [("first", "prefix"), ("again", "third"), ("again", "fourth")])
+        self.assertEqual(turns[1]["timestamp"], "2026-09-12T10:01:00.000000+00:00")
+        self.assertEqual([c["kind"] for c in session["control_events"]], ["regenerate"] * 2)
+        self.assertEqual(session["unallocated_usage"]["total_tokens"], 10)
+        self.assertEqual(sum(t["usage"]["total_tokens"] for t in turns), 30)
+
+    def test_successful_regeneration_is_one_input_even_across_midnight(self):
+        db = self._retry_db()
+        self._run(db, 1, "first", [("user", "question"), ("assistant", "previous")])
+        db.execute("UPDATE transcript_messages SET envelope_json=? WHERE message_id='m1-0'",
+                   (json.dumps({"type": "message", "metadata": {"timestamp": "2026-09-11T23:59:59Z"}}),))
+        self._run(db, 2, "regenerate:next", [("user", "question"), ("assistant", "current")],
+                  replaces="first")
+        session, = qwenpaw.parse(self.home, {})
+        turn, = session["turns"]
+        self.assertEqual(turn["timestamp"], "2026-09-11T23:59:59.000000+00:00")
+        self.assertEqual(turn["assistant_text"], "current")
+        self.assertEqual(session["unallocated_usage"]["total_tokens"], 10)
+
+    def test_index_cannot_select_a_database_outside_transcripts(self):
+        outside = self.home / "other"
+        self._chats([_chat("s", str(outside))])
+        db, _ = self._transcript_db(str(outside), "s")
+        db.close()
+        audit = {}
+        self.assertFalse(list(qwenpaw.parse(self.home, audit)))
+        self.assertEqual(audit["claimed_paths"], [])
+
+    def test_unsuccessful_retries_keep_original_and_do_not_add_an_input(self):
+        db = self._retry_db()
+        self._run(db, 1, "original", [("user", "question"), ("assistant", "original answer")])
+        for i, status in enumerate(("failed", "cancelled", "running"), 2):
+            self._run(db, i, f"regenerate:{i}", [("user", "question"), ("assistant", "orphan")],
+                      replaces="original", status=status)
+        self._run(db, 5, "regenerate:unresolved", [("user", "question"), ("assistant", "orphan"),
+                                                  ("user", "steer"), ("assistant", "ok")])
+        session, = qwenpaw.parse(self.home, {})
+        self.assertEqual([(t["user_text"], t["assistant_text"]) for t in session["turns"]],
+                         [("question", "original answer"), ("steer", "ok")])
+        self.assertEqual(session["unallocated_usage"]["total_tokens"], 30)
 
     def test_transcript_database_blocks_usage_and_steering(self):
         session_id = "s3"

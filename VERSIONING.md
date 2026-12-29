@@ -10,6 +10,12 @@
 | 次版本（`1.1.0`） | 增加兼容功能，或调整用户可见的默认评测流程，同时保留现有命令和结果格式。 |
 | 主版本（`2.0.0`） | 旧命令或结果格式无法继续使用，或评测维度及量尺重定义后需要重新校准新旧分数。 |
 
+## v3.5.0 支持 QwenPaw
+
+由 [TinyBai](https://github.com/TinyBai) 在 [#16](https://github.com/elsewhere-news/else-human-bench/pull/16) 贡献。默认发现本机 QwenPaw 工作区的 Console 会话，支持转录数据库和两种旧快照。飞书等外部渠道只统计无法确认归属的记录数量。重新生成回复不增加真人输入次数。
+
+匿名回传新增来源名 `qwenpaw`，原有命令、判题、计分、抽样和回传版本均不变。对比前后两次评测时，请留意新增来源带来的样本变化。[数据来源和限制](docs/l1-source-contract.md)
+
 ## v3.4.0 运行预算与三档评测
 
 在本机预检后增加显式预算确认。自动化脚本也需在首次校准或导出分片前完成 `preflight` 和 `confirm-budget`。标准保留原有上限，轻量最多取 170 场、300 个决策点，全量取消两层上限。抽样口径升为 8。标准与轻量按各自的会话深度、候选题型和判分输入长度分配入样机会。切分后重估，超预估上沿时暂停。切分与判题 3.2、计分 4.1、回传 3.0 保持不变。回传增加可选 `run_mode`，先更新收集端。正在执行的旧版评测用原版本完成。旧报告可以直接本地重建，无须修改旧包。[流程与兼容性](docs/RUN_BUDGET.md)
@@ -57,7 +63,7 @@ L4 在判分完成后选取最多三个有证据的失分案例，合并为一�
 
 旧报告缺少标记时显示「抽样口径未记录」。L2 切分规范、L3 判定规则和计分公式分别沿用各自的版本字段。
 
-v3.0 至 v3.3 系列使用抽样口径 7，v3.4 使用口径 8。匿名统计包在 `submission_meta.bench_versions.sampling_design_version` 记录口径编号。`capability_profile.coverage.sampling` 区分配置上限、抽中数和完成数。
+v3.0 至 v3.3 系列使用抽样口径 7，v3.4 和 v3.5 使用口径 8。匿名统计包在 `submission_meta.bench_versions.sampling_design_version` 记录口径编号。`capability_profile.coverage.sampling` 区分配置上限、抽中数和完成数。
 
 - `max_sessions` 是 L2 配置上限。默认值为 260，即使只有 80 场可读会话，仍记录 260，`sampled_sessions` 则为 80。
 - `episodes.unit` 和 `episodes.limit` 是 L3 统计单位和本次适用的上限。默认选满 260 场时记录 `decision_point` 和 435。手动指定上限时记录实际设置。

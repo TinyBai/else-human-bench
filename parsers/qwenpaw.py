@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import _source_io as source_io
@@ -28,8 +28,6 @@ from ._transcript import add_text, count, touch
 from .common import finish_step, make_step, make_turn, usage
 
 CLIENT = "qwenpaw"
-# QwenPaw persists naive wall-clock timestamps in local (Asia/Shanghai) time.
-LOCAL_TZ = timezone(timedelta(hours=8))
 _REMINDER = re.compile(r"^\s*<system-(?:reminder|info)\b", re.S)
 _UPLOAD = re.compile(r'^\s*用户上传文件\s+"')
 _SKIP_TAGS = {
@@ -80,11 +78,11 @@ def _iso(value):
         return None
     try:
         parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-    except ValueError:
+        # QwenPaw writes naive wall times in the recording process's local zone.
+        # astimezone uses local rules at this date and honors explicit offsets.
+        return parsed.astimezone(timezone.utc).isoformat(timespec="microseconds")
+    except (OverflowError, OSError, ValueError):
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=LOCAL_TZ)
-    return parsed.astimezone(timezone.utc).isoformat(timespec="microseconds")
 
 
 def _blocks(content):
@@ -315,23 +313,27 @@ def _transcript_sessions(path, audit, fallback_channel=None):
                 return []
             session_id = row["session_id"]
             channel = row["channel"] or fallback_channel
+            columns = {col["name"] for col in db.execute("PRAGMA table_info(transcript_turns)")}
+            parent_column = "replaces_turn_id" if "replaces_turn_id" in columns else "NULL"
             turns_meta = db.execute(
-                "SELECT turn_seq, turn_id, status, created_at, finished_at FROM transcript_turns ORDER BY turn_seq"
+                f"SELECT turn_id, status, created_at, finished_at, {parent_column} AS replaces_turn_id "
+                "FROM transcript_turns WHERE session_id = ? ORDER BY turn_seq", (session_id,)
             ).fetchall()
             messages = db.execute(
                 "SELECT m.turn_id, m.message_id, m.ordinal, m.role, m.envelope_json, m.created_at,"
-                " m.finished_at FROM transcript_messages m JOIN transcript_turns t"
+                " m.superseded_at FROM transcript_messages m JOIN transcript_turns t"
                 " ON t.session_id = m.session_id AND t.turn_id = m.turn_id"
-                " ORDER BY t.turn_seq, m.ordinal"
+                " WHERE m.session_id = ? ORDER BY t.turn_seq, m.ordinal", (session_id,)
             ).fetchall()
             blocks = {}
             for block in db.execute(
                 "SELECT message_id, ordinal, kind, payload_json FROM transcript_blocks"
-                " ORDER BY message_id, ordinal"
+                " WHERE session_id = ? ORDER BY message_id, ordinal", (session_id,)
             ):
                 blocks.setdefault(block["message_id"], []).append(block)
             usage_by_turn = {}
-            for item in db.execute("SELECT turn_id, usage_json FROM projection_turn_usage"):
+            for item in db.execute("SELECT turn_id, usage_json FROM projection_turn_usage WHERE session_id = ?",
+                                   (session_id,)):
                 usage_by_turn[item["turn_id"]] = item["usage_json"]
     except (sqlite3.Error, OSError, ValueError):
         count(audit, "transcript_read_failures")
@@ -343,22 +345,42 @@ def _transcript_sessions(path, audit, fallback_channel=None):
 
     turns = _Turns(str(path), audit)
     count(audit, "transcript_databases")
+    controls = []
+    retired_inputs = {}
+    unallocated = usage()
     for meta_row in turns_meta:
         turn_id = meta_row["turn_id"]
         before = len(turns.turns)
+        turns.current = None
+        turns.calls = {}
+        parent = meta_row["replaces_turn_id"]
+        retry = bool(parent) or str(turn_id).startswith("regenerate:")
+        if retry:
+            controls.append(dict(kind="regenerate", native_turn_id=turn_id,
+                                 timestamp=_iso(meta_row["created_at"]), status=meta_row["status"]))
+        replay_pending = retry
+        superseded = False
         for message in by_turn.get(turn_id, []):
+            retired_at = message["superseded_at"]
+            if retired_at is not None:
+                superseded = True
+                turns.current = None
+                turns.calls = {}
+                if message["role"] != "user":
+                    continue
             envelope = {}
             try:
                 envelope = json.loads(message["envelope_json"])
             except (ValueError, TypeError):
                 pass
-            metadata = envelope.get("metadata") if isinstance(envelope, dict) else {}
+            if not isinstance(envelope, dict):
+                continue
+            metadata = envelope.get("metadata")
             if not isinstance(metadata, dict):
                 metadata = {}
             inner_meta = metadata.get("metadata") if isinstance(metadata.get("metadata"), dict) else {}
             tag = metadata.get("qwenpaw_tag") or inner_meta.get("qwenpaw_tag")
-            name = (envelope.get("name") if isinstance(envelope, dict) else None) \
-                or metadata.get("original_name") or inner_meta.get("original_name")
+            name = envelope.get("name") or metadata.get("original_name") or inner_meta.get("original_name")
             created = metadata.get("timestamp") or message["created_at"]
             ts = _iso(created)
             role = message["role"]
@@ -368,16 +390,31 @@ def _transcript_sessions(path, audit, fallback_channel=None):
                 if tag in _SKIP_TAGS or name in _SKIP_NAMES:
                     count(audit, "skipped_synthetic_user_messages")
                     continue
+                # A retry replays one input. Only a committed replacement retires
+                # the old suffix. Its first user message supplies the original
+                # submission time, even across successive regenerations.
+                if replay_pending:
+                    replay_pending = False
+                    target = (parent, meta_row["finished_at"])
+                    if meta_row["status"] != "completed" or target not in retired_inputs:
+                        count(audit, "skipped_regeneration_echoes")
+                        continue
+                    ts = retired_inputs[target]
+                if retired_at is not None:
+                    retired_inputs.setdefault((turn_id, retired_at), ts)
+                    continue
                 content = []
                 for block in message_blocks:
                     try:
                         payload = json.loads(block["payload_json"])
                     except (ValueError, TypeError):
                         continue
+                    if not isinstance(payload, dict):
+                        continue
                     if block["kind"] == "text" and isinstance(payload.get("text"), str):
                         content.append({"type": "text", "text": payload["text"]})
                     elif block["kind"] in ("image", "file"):
-                        content.append({"type": block["kind"], **(payload if isinstance(payload, dict) else {})})
+                        content.append({"type": block["kind"], **payload})
                 text, images, files = _user_text(content)
                 if not text.strip() and not files:
                     continue
@@ -394,11 +431,13 @@ def _transcript_sessions(path, audit, fallback_channel=None):
                     payload = json.loads(block["payload_json"])
                 except (ValueError, TypeError):
                     continue
+                if not isinstance(payload, dict):
+                    continue
                 if block["kind"] == "text":
                     if kind == "message":
                         turns.text(payload.get("text"), ts, message["message_id"])
                 elif block["kind"] == "data":
-                    data = payload.get("data") if isinstance(payload, dict) else None
+                    data = payload.get("data")
                     if not isinstance(data, dict):
                         continue
                     if kind == "plugin_call":
@@ -424,10 +463,17 @@ def _transcript_sessions(path, audit, fallback_channel=None):
                 # Usage belongs to the native turn and covers its steering inputs.
                 turns.add_usage(measured, None, model if isinstance(model, str) else None,
                                 turn=turns.turns[before])
+            elif measured is not None and (retry or superseded):
+                # The request still consumed tokens, but has no separate human input.
+                add_counts(unallocated, measured)
 
     if not turns.turns:
         return []
     meta = dict(client=CLIENT, session_id=session_id, source_path=str(path), workspace_path=None)
+    if controls:
+        meta["control_events"] = controls
+    if unallocated["total_tokens"]:
+        meta["unallocated_usage"] = unallocated
     if not (_is_local_channel(channel) and (fallback_channel is None or _is_local_channel(fallback_channel))):
         count(audit, "unverified_owner_chats")
         meta.update(ownership_status="unverified", ownership_reason=_REMOTE_CHANNEL_REASON)
@@ -513,7 +559,8 @@ def parse(home, audit):
             # ChatSpec defaults an absent channel to QwenPaw's Console channel.
             channel = chat.get("channel") or "console"
             storage_id = chat.get("storage_id")
-            if isinstance(storage_id, str) and storage_id:
+            if (isinstance(storage_id, str) and storage_id and "/" not in storage_id
+                    and "\\" not in storage_id and ":" not in storage_id):
                 db_path = transcripts / (storage_id + ".db")
                 if source_io.is_file(db_path):
                     audit["claimed_paths"].append(str(db_path))
